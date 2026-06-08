@@ -63,6 +63,11 @@ gvm_server_open_with_cert (gnutls_session_t *, const char *, int, const char *,
                            const char *, const char *);
 
 int
+gvm_server_open_with_cert_credentials (gnutls_session_t *, const char *, int,
+                                       const char *, const char *, const char *,
+                                       gnutls_certificate_credentials_t *);
+
+int
 gvm_server_close (int, gnutls_session_t);
 
 int

@@ -306,13 +306,20 @@ client_cert_callback (gnutls_session_t session,
  * @param[in]  pub_mem   Public key.
  * @param[in]  priv_mem  Private key.
  * @param[in]  verify    Whether to verify.
+ * @param[out] credentials_out  If non-NULL, receives the TLS credentials on
+ *                              success; the caller then owns them and must
+ *                              free them after closing the session.  If NULL
+ *                              the credentials are leaked on success (legacy
+ *                              behaviour).
  *
  * @return 0 on success, -1 on error.
  */
-int
-gvm_server_open_verify (gnutls_session_t *session, const char *host, int port,
-                        const char *ca_mem, const char *pub_mem,
-                        const char *priv_mem, int verify)
+static int
+gvm_server_open_verify_internal (gnutls_session_t *session, const char *host,
+                                 int port, const char *ca_mem,
+                                 const char *pub_mem, const char *priv_mem,
+                                 int verify,
+                                 gnutls_certificate_credentials_t *credentials_out)
 {
   int ret;
   int server_socket;
@@ -339,8 +346,13 @@ gvm_server_open_verify (gnutls_session_t *session, const char *host, int port,
       return -1;
     }
 
-  /** @warning On success we are leaking the credentials. We can't free
-      them because the session only makes a shallow copy. */
+  /* The GnuTLS session keeps only a shallow reference to the credentials, so
+     they must outlive the session and can only be freed after it is closed.
+     When credentials_out is given, ownership is transferred to the caller
+     (which must free them, e.g. via gvm_server_free).  When it is NULL the
+     credentials are leaked on success (legacy behaviour). */
+  if (credentials_out)
+    *credentials_out = NULL;
 
   if (gvm_server_new_mem (GNUTLS_CLIENT, ca_mem, pub_mem, priv_mem, session,
                           &credentials))
@@ -437,8 +449,15 @@ gvm_server_open_verify (gnutls_session_t *session, const char *host, int port,
   if (verify && gvm_server_verify (*session))
     {
       close (server_socket);
+      gnutls_deinit (*session);
+      gnutls_certificate_free_credentials (credentials);
       return -1;
     }
+
+  /* Transfer ownership of the credentials to the caller so they can be freed
+     once the session is closed; otherwise they leak. */
+  if (credentials_out)
+    *credentials_out = credentials;
 
   return server_socket;
 }
@@ -458,12 +477,55 @@ gvm_server_open_verify (gnutls_session_t *session, const char *host, int port,
  * @return 0 on success, -1 on error.
  */
 int
+gvm_server_open_verify (gnutls_session_t *session, const char *host, int port,
+                        const char *ca_mem, const char *pub_mem,
+                        const char *priv_mem, int verify)
+{
+  return gvm_server_open_verify_internal (session, host, port, ca_mem, pub_mem,
+                                          priv_mem, verify, NULL);
+}
+
+int
 gvm_server_open_with_cert (gnutls_session_t *session, const char *host,
                            int port, const char *ca_mem, const char *pub_mem,
                            const char *priv_mem)
 {
-  return gvm_server_open_verify (session, host, port, ca_mem, pub_mem, priv_mem,
-                                 ca_mem && pub_mem && priv_mem);
+  return gvm_server_open_verify_internal (session, host, port, ca_mem, pub_mem,
+                                          priv_mem,
+                                          ca_mem && pub_mem && priv_mem, NULL);
+}
+
+/**
+ * @brief Connect to the server, returning the TLS credentials to the caller.
+ *
+ * Like gvm_server_open_with_cert, but on success the GnuTLS certificate
+ * credentials are stored in *credentials and their ownership is transferred to
+ * the caller, which must free them after closing the session (for example by
+ * passing them to gvm_server_free).  This avoids the credential leak that
+ * occurs when the credentials handle is discarded while the session keeps only
+ * a shallow reference to it.
+ *
+ * @param[in]   session      Pointer to GNUTLS session.
+ * @param[in]   host         Host to connect to.
+ * @param[in]   port         Port to connect to.
+ * @param[in]   ca_mem       CA cert.
+ * @param[in]   pub_mem      Public key.
+ * @param[in]   priv_mem     Private key.
+ * @param[out]  credentials  Location to store the TLS credentials; the caller
+ *                           must free them after closing the session.
+ *
+ * @return 0 on success, -1 on error.
+ */
+int
+gvm_server_open_with_cert_credentials (
+  gnutls_session_t *session, const char *host, int port, const char *ca_mem,
+  const char *pub_mem, const char *priv_mem,
+  gnutls_certificate_credentials_t *credentials)
+{
+  return gvm_server_open_verify_internal (session, host, port, ca_mem, pub_mem,
+                                          priv_mem,
+                                          ca_mem && pub_mem && priv_mem,
+                                          credentials);
 }
 
 /**

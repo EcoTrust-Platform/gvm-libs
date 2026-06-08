@@ -35,6 +35,10 @@
 struct osp_connection
 {
   gnutls_session_t session; /**< Pointer to GNUTLS Session. */
+  gnutls_certificate_credentials_t credentials; /**< TLS credentials, owned by
+                                                     this connection and freed
+                                                     on close (NULL for unix
+                                                     sockets). */
   int socket;               /**< Socket. */
   char *host;               /**< Host. */
   int port;                 /**< Port. */
@@ -158,8 +162,9 @@ osp_connection_new (const char *host, int port, const char *cacert,
         return NULL;
 
       connection = g_malloc0 (sizeof (*connection));
-      connection->socket = gvm_server_open_with_cert (
-        &connection->session, host, port, cacert, cert, key);
+      connection->socket = gvm_server_open_with_cert_credentials (
+        &connection->session, host, port, cacert, cert, key,
+        &connection->credentials);
     }
   if (connection->socket == -1)
     {
@@ -284,7 +289,8 @@ osp_connection_close (osp_connection_t *connection)
   if (*connection->host == '/')
     close (connection->socket);
   else
-    gvm_server_close (connection->socket, connection->session);
+    gvm_server_free (connection->socket, connection->session,
+                     connection->credentials);
   g_free (connection->host);
   g_free (connection);
 }
